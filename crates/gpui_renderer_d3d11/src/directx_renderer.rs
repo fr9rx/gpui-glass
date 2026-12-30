@@ -1,3 +1,4 @@
+// Changed for the glass fork: draws `PrimitiveBatch::Glass` through a `GlassDrawer`.
 use std::{
     ops::Range,
     slice,
@@ -67,6 +68,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+use crate::glass::{GlassDrawer, GlassFrame, create_drawer};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -82,6 +84,8 @@ pub struct D3D11Renderer {
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
+    // glass fork: created when the first glass is drawn, dropped with the device.
+    glass: Option<Box<dyn GlassDrawer>>,
 
     width: u32,
     height: u32,
@@ -232,6 +236,7 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
+            glass: None,
             width: 1,
             height: 1,
             skip_draws: false,
@@ -339,6 +344,7 @@ impl D3D11Renderer {
             }
 
             self.resources.take();
+            self.glass.take();
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -429,6 +435,9 @@ impl D3D11Renderer {
             depth_scale,
         )?;
         self.upload_scene_buffers(scene)?;
+        if !scene.glass.is_empty() {
+            self.with_glass(0.0, |glass, frame| glass.begin_frame(frame))?;
+        }
 
         let annotation = self
             .devices
@@ -436,14 +445,19 @@ impl D3D11Renderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        // glass fork: glass shows what is drawn before it, so opaque quads that belong on
+        // top of glass have to wait until that glass is drawn.
+        let mut opaque_ranges = opaque_quad_ranges(scene).into_iter();
+        if let Some(range) = opaque_ranges.next()
+            && !range.is_empty()
+        {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
-                    HSTRING::from(format!("opaque quads ({})", scene.quads.len())),
+                    HSTRING::from(format!("opaque quads ({})", range.len())),
                 )
             });
-            self.draw_opaque_quads(scene.quads.len())?;
+            self.draw_opaque_quads(range)?;
         }
 
         let mut quad_cursor: u32 = 0;
@@ -489,6 +503,15 @@ impl D3D11Renderer {
                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
+                PrimitiveBatch::Glass(range) => {
+                    let depth = quad_depth(quad_cursor, depth_scale);
+                    self.with_glass(depth, |glass, frame| glass.draw(frame, &scene.glass[range]))
+                        .and_then(|()| {
+                            let range = opaque_ranges.next().unwrap_or_default();
+                            self.set_viewport_depth_range(0.0, 1.0)?;
+                            self.draw_opaque_quads(range)
+                        })
+                }
             }
             .with_context(|| {
                 format!(
@@ -505,8 +528,58 @@ impl D3D11Renderer {
                 )
             })?;
         }
+        if !scene.glass.is_empty() {
+            self.with_glass(0.0, |glass, frame| glass.end_frame(frame))?;
+        }
         self.discard_depth_buffer();
         Ok(())
+    }
+
+    /// glass fork: hands the frame to the glass drawer, then puts back the render
+    /// target and viewport it may have changed.
+    fn with_glass(
+        &mut self,
+        depth: f32,
+        f: impl FnOnce(&mut dyn GlassDrawer, &GlassFrame<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let glass = match &mut self.glass {
+            Some(glass) => glass,
+            empty => empty.insert(create_drawer(&devices.device)?),
+        };
+        let frame = GlassFrame {
+            device: &devices.device,
+            context: &devices.device_context,
+            target: resources
+                .render_target
+                .as_ref()
+                .context("render target missing")?,
+            target_view: resources
+                .render_target_view
+                .as_ref()
+                .context("render target view missing")?,
+            depth_view: resources
+                .depth_stencil_view
+                .as_ref()
+                .context("depth stencil view missing")?,
+            viewport: D3D11_VIEWPORT {
+                MinDepth: depth,
+                MaxDepth: depth,
+                ..resources.viewport
+            },
+        };
+        let result = f(glass.as_mut(), &frame);
+        unsafe {
+            devices.device_context.OMSetRenderTargets(
+                Some(slice::from_ref(&resources.render_target_view)),
+                resources.depth_stencil_view.as_ref(),
+            );
+            devices
+                .device_context
+                .RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+        }
+        result
     }
 
     /// Render `scene` to an offscreen CPU image **without presenting** so
@@ -604,7 +677,7 @@ impl D3D11Renderer {
         Ok(())
     }
 
-    fn draw_opaque_quads(&self, quad_count: usize) -> Result<()> {
+    fn draw_opaque_quads(&self, quads: Range<usize>) -> Result<()> {
         let devices = self.devices.as_ref().context("devices missing")?;
         self.pipelines.opaque_quad_pipeline.draw(
             &devices.device_context,
@@ -613,7 +686,7 @@ impl D3D11Renderer {
                 .batch_params_buffer
                 .as_ref()
                 .context("batch params buffer missing")?,
-            quad_count as u32,
+            quads.start as u32..quads.end as u32,
         )
     }
 
@@ -1343,22 +1416,23 @@ impl OpaqueQuadPipeline {
         })
     }
 
-    /// Draws every quad, last first. The vertex shader drops all but opaque
+    /// Draws the quads, last first. The vertex shader drops all but opaque
     /// rectangles.
     fn draw(
         &self,
         device_context: &ID3D11DeviceContext,
         quad_pipeline: &PipelineState<Quad>,
         batch_params_buffer: &ID3D11Buffer,
-        quad_count: u32,
+        quads: Range<u32>,
     ) -> Result<()> {
-        if quad_count == 0 {
+        if quads.is_empty() {
             return Ok(());
         }
-        quad_pipeline.ensure_range(0, quad_count)?;
+        let quad_count = quads.end - quads.start;
+        quad_pipeline.ensure_range(quads.start, quad_count)?;
         // Drawing front to back lets the depth test skip pixels that a later
         // quad already covers.
-        update_batch_start(device_context, batch_params_buffer, quad_count - 1)?;
+        update_batch_start(device_context, batch_params_buffer, quads.end - 1)?;
         set_pipeline_state(
             device_context,
             slice::from_ref(&quad_pipeline.instances.view),
@@ -1371,6 +1445,28 @@ impl OpaqueQuadPipeline {
         unsafe { device_context.DrawInstanced(4, quad_count, 0, 0) };
         Ok(())
     }
+}
+
+/// glass fork: the quads drawn before the first batch of glass, between two batches,
+/// and after the last one.
+fn opaque_quad_ranges(scene: &Scene) -> Vec<Range<usize>> {
+    if scene.glass.is_empty() {
+        return vec![0..scene.quads.len()];
+    }
+    let mut ranges = Vec::new();
+    let (mut start, mut end) = (0, 0);
+    for batch in scene.batches() {
+        match batch {
+            PrimitiveBatch::Quads(range) => end = range.end,
+            PrimitiveBatch::Glass(_) => {
+                ranges.push(start..end);
+                start = end;
+            }
+            _ => {}
+        }
+    }
+    ranges.push(start..end);
+    ranges
 }
 
 impl Drop for D3D11Renderer {

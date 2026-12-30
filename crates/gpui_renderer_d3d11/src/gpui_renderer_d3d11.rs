@@ -1,8 +1,12 @@
+// Changed for the glass fork: adds the `glass` module and exports its types.
 #![cfg(target_os = "windows")]
 
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod glass;
+
+pub use glass::{GlassDrawer, GlassDrawerFactory, GlassFrame, install_glass_drawer};
 
 use std::sync::{
     Arc,

@@ -1562,6 +1562,8 @@ impl WgpuRendererCore {
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
+                    // glass fork: glass is only drawn on Windows.
+                    PrimitiveBatch::Glass(_) => {}
                 }
             }
             if let Some(queries) = queries {

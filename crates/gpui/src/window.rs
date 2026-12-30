@@ -1,3 +1,4 @@
+// Changed for the glass fork: adds `paint_glass` and `with_text_transformation`.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1540,6 +1541,8 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    pub(crate) text_transformation: TransformationMatrix,
+    pub(crate) text_transformation_mask: Option<ContentMask<Pixels>>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2749,6 +2752,8 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            text_transformation: TransformationMatrix::unit(),
+            text_transformation_mask: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input: None,
@@ -5599,6 +5604,70 @@ impl Window {
         }
     }
 
+    /// glass fork: paint an item that the renderer's glass drawer knows how to draw.
+    ///
+    /// `bounds` is everything the item draws on, including its shadow.
+    pub fn paint_glass(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        item: Arc<dyn std::any::Any + Send + Sync>,
+    ) {
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.cover_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(crate::PaintGlass {
+            order: 0,
+            bounds,
+            content_mask,
+            item,
+        });
+    }
+
+    /// glass fork: scale the text painted by `f` around `origin`, without laying it
+    /// out or rasterizing it again. Meant for short animations.
+    pub fn with_text_transformation<R>(
+        &mut self,
+        scale: f32,
+        origin: Point<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+
+        let origin = origin.scale(self.scale_factor());
+        let outer_mask = self.content_mask();
+        let previous = (
+            std::mem::replace(
+                &mut self.text_transformation,
+                TransformationMatrix {
+                    rotation_scale: [[scale, 0.0], [0.0, scale]],
+                    translation: [origin.x.0 * (1.0 - scale), origin.y.0 * (1.0 - scale)],
+                },
+            ),
+            self.text_transformation_mask.replace(outer_mask),
+        );
+        let result = f(self);
+        (self.text_transformation, self.text_transformation_mask) = previous;
+        result
+    }
+
+    /// glass fork: the clip for a glyph. Clips set inside `with_text_transformation`
+    /// belong to the text and move with it; the ones around it stay where they are.
+    fn transformed_text_mask(&self) -> ContentMask<ScaledPixels> {
+        let mask = self.snapped_content_mask();
+        match &self.text_transformation_mask {
+            Some(outer) if *outer != self.content_mask() => ContentMask {
+                bounds: self
+                    .text_transformation
+                    .transform_bounds(mask.bounds)
+                    // Scaling softens the edges of letters, which then need a little room.
+                    .dilate(ScaledPixels(1.0))
+                    .intersect(&self.cover_bounds(outer.bounds)),
+            },
+            _ => mask,
+        }
+    }
+
     /// Paint the given `Path` into the scene for the next frame at the current z-index.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
@@ -5715,7 +5784,7 @@ impl Window {
                 origin: integer_origin + raster_bounds.origin.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
-            let content_mask = self.snapped_content_mask();
+            let content_mask = self.transformed_text_mask();
 
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
@@ -5725,7 +5794,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.text_transformation,
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5735,7 +5804,7 @@ impl Window {
                     content_mask,
                     color: color.opacity(element_opacity),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation: self.text_transformation,
                 });
             }
         }
