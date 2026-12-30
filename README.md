@@ -1,3 +1,92 @@
+# GPUI with liquid glass
+
+This is an **unofficial fork** of [GPUI](https://github.com/zed-industries/gpui). It is not connected to or endorsed by Zed Industries.
+
+It adds the crate `gpui_liquid_glass`: panels of glass that blur and bend what is behind them, split colours at their edge, catch light on their rim and cast a shadow. They can be tinted, scaled and turned. To make room for it, GPUI and its Direct3D 11 renderer got a small hook. [CHANGES-FORK.md](CHANGES-FORK.md) lists every changed file.
+
+The glass works on **Windows with Direct3D 11 only**. Elsewhere the new crate is empty.
+
+```sh
+cargo run -p gpui_liquid_glass --example panels
+```
+
+## Use it in your project
+
+In your `Cargo.toml`:
+
+```toml
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+gpui_liquid_glass = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+
+# All of them, so that your app gets one copy of each. Patching only some fails
+# to build with "mismatched types".
+[patch.crates-io]
+gpui = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui-macros = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_derive_refineable = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_http_client = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_platform = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_platform_windows = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_refineable = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_renderer_d3d11 = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_scheduler = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_shared_string = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_sum_tree = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+gpui_util = { git = "https://github.com/fr9rx/gpui-glass", branch = "glass" }
+```
+
+A window with one glass panel:
+
+```rust
+use gpui::{App, Context, Window, WindowOptions, canvas, div, prelude::*, rgb};
+use gpui_liquid_glass::{PanelStyle, paint_panel};
+
+struct Hello;
+
+impl Render for Hello {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let panel = canvas(
+            |_, _, _| {},
+            |bounds, _, window, _| paint_panel(window, bounds, PanelStyle::new(24.0, 8.0)),
+        );
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x3366cc))
+            .child(panel.w_64().h_40())
+    }
+}
+
+fn main() {
+    gpui_liquid_glass::install();
+    gpui_platform::application().run(|cx: &mut App| {
+        cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Hello))
+            .detach_and_log_err(cx);
+    });
+}
+```
+
+## Keeping the fork up to date
+
+`main` is left as upstream has it, and the changes live on `glass`. When upstream releases a new tag, merge it into `glass`:
+
+```sh
+git remote add upstream https://github.com/zed-industries/gpui.git   # once
+git fetch upstream --tags
+git switch glass
+git merge v0.4.0   # the new tag
+```
+
+Then change the version numbers in your own `Cargo.toml` to match.
+
+---
+
+The rest of this file is GPUI's own README.
+
 # GPUI
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE)

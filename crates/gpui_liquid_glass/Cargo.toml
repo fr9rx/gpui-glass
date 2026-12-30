@@ -1,0 +1,32 @@
+[package]
+name = "gpui_liquid_glass"
+version = "0.3.0"
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+description = "Liquid glass panels for GPUI, drawn with Direct3D 11"
+repository = "https://github.com/fr9rx/gpui-glass"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/gpui_liquid_glass.rs"
+doctest = false
+
+[target.'cfg(target_os = "windows")'.dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+gpui.workspace = true
+gpui_renderer_d3d11.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gpui_platform.workspace = true
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+find-msvc-tools.workspace = true

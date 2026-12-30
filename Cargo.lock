@@ -2256,6 +2256,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_liquid_glass"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "find-msvc-tools",
+ "gpui",
+ "gpui_platform",
+ "gpui_renderer_d3d11",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "gpui_platform"
 version = "0.3.0"
 dependencies = [
