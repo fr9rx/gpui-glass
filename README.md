@@ -4,7 +4,7 @@ This is an **unofficial fork** of [GPUI](https://github.com/zed-industries/gpui)
 
 It adds the crate `gpui_liquid_glass`: panels of glass that blur and bend what is behind them, split colours at their edge, catch light on their rim and cast a shadow. They can be tinted, scaled and turned. To make room for it, GPUI and its Direct3D 11 renderer got a small hook. [CHANGES-FORK.md](CHANGES-FORK.md) lists every changed file.
 
-The glass works on **Windows with Direct3D 11 only**. Elsewhere the new crate is empty.
+The glass works on **Windows with Direct3D 11 only**. Elsewhere the new crate is empty. GPUI 0.3.0 needs **Rust 1.100 or newer** (`rustup update stable`).
 
 ```sh
 cargo run -p gpui_liquid_glass --example panels
